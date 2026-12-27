@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#070b18">
+  <title>星際防衛 | 2D 射擊遊戲</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 14px; color: #e8f4ff; background: radial-gradient(ellipse at 50% 12%, #172345 0, #090e1e 48%, #050711 100%); touch-action: none; }
+    .game { width: min(100%, 430px); text-align: center; }
+    h1 { margin: 0 0 4px; font-size: clamp(20px, 6vw, 27px); letter-spacing: .08em; }
+    .subtitle { margin: 0 0 12px; color: #9eb4d5; font-size: 13px; }
+    .screen { position: relative; overflow: hidden; width: 100%; border: 1px solid #26385c; border-radius: 14px; background: #080d1b; box-shadow: 0 18px 60px #0009, 0 0 30px #21dcff12; }
+    canvas { display: block; width: 100%; height: auto; aspect-ratio: 2 / 3; }
+    .hud { position: absolute; inset: 12px 14px auto; display: flex; justify-content: space-between; pointer-events: none; color: #eafaff; font-size: 14px; font-weight: 700; text-shadow: 0 2px 6px #000; }
+    .overlay { position: absolute; inset: 0; display: grid; place-content: center; gap: 12px; padding: 24px; background: #050918b8; backdrop-filter: blur(3px); }
+    .overlay[hidden] { display: none; }
+    .overlay h2 { margin: 0; font-size: 34px; }
+    .overlay p { margin: 0; color: #b7c8e3; line-height: 1.6; }
+    button { border: 1px solid #4be6ff; border-radius: 12px; color: #06121e; background: linear-gradient(135deg, #70f3ff, #36c7ec); font: inherit; font-weight: 800; cursor: pointer; -webkit-tap-highlight-color: transparent; user-select: none; touch-action: none; }
+    .start { justify-self: center; padding: 12px 25px; font-size: 17px; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr 1.35fr; gap: 12px; margin-top: 12px; }
+    .control { min-height: 58px; font-size: 23px; box-shadow: inset 0 1px #ffffff55, 0 5px 16px #0005; }
+    .control:active, .control.pressed { transform: translateY(2px); filter: brightness(.83); }
+    .footnote { margin: 10px 0 0; color: #8498ba; font-size: 12px; }
+    @media (min-width: 700px) { .controls { max-width: 310px; margin: 12px auto 0; } }
+  </style>
+</head>
+<body>
+  <main class="game">
+    <h1>星際防衛</h1>
+    <p class="subtitle">閃避隕石、擊落敵機，看看你能拿下幾分！</p>
+    <div class="screen">
+      <canvas id="game" width="400" height="600" aria-label="星際射擊遊戲畫面"></canvas>
+      <div class="hud"><span id="score">分數 0</span><span id="best">最高 0</span></div>
+      <div class="overlay" id="overlay">
+        <h2 id="message">準備出擊</h2>
+        <p id="help">按住左右鍵移動，按住發射鍵連續射擊。<br>電腦也可用 ← → 與空白鍵。</p>
+        <button class="start" id="start">開始遊戲</button>
+      </div>
+    </div>
+    <div class="controls" aria-label="遊戲控制">
+      <button class="control" data-control="left" aria-label="向左">◀</button>
+      <button class="control" data-control="right" aria-label="向右">▶</button>
+      <button class="control" data-control="fire" aria-label="發射">發射 ✦</button>
+    </div>
+    <p class="footnote">在手機上使用下方按鈕；在電腦上使用方向鍵和空白鍵。</p>
+  </main>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreLabel = document.getElementById('score');
+  const bestLabel = document.getElementById('best');
+  const overlay = document.getElementById('overlay');
+  const message = document.getElementById('message');
+  const startButton = document.getElementById('start');
+  const keys = { left: false, right: false, fire: false };
+  const player = { x: 180, y: 530, w: 40, h: 38, speed: 300 };
+  let bullets = [];
+  let enemies = [];
+  let score = 0;
+  let best = Number(localStorage.getItem('space-defense-best') || 0);
+  let running = false;
+  let spawnClock = 0;
+  let fireClock = 0;
+  let previousTime = 0;
+  bestLabel.textContent = `最高 ${best}`;
+
+  function reset() {
+    player.x = 180;
+    bullets = [];
+    enemies = [];
+    score = 0;
+    spawnClock = 0;
+    fireClock = 0;
+    scoreLabel.textContent = '分數 0';
+    running = true;
+    overlay.hidden = true;
+    previousTime = performance.now();
+  }
+
+  function endGame() {
+    running = false;
+    if (score > best) {
+      best = score;
+      localStorage.setItem('space-defense-best', String(best));
+      bestLabel.textContent = `最高 ${best}`;
+    }
+    message.textContent = '遊戲結束';
+    document.getElementById('help').innerHTML = `本次得分：${score}<br>準備好再挑戰一次了嗎？`;
+    startButton.textContent = '再玩一次';
+    overlay.hidden = false;
+  }
+
+  function overlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function update(dt) {
+    if (!running) return;
+    if (keys.left) player.x -= player.speed * dt;
+    if (keys.right) player.x += player.speed * dt;
+    player.x = Math.max(0, Math.min(canvas.width - player.w, player.x));
+
+    fireClock -= dt;
+    if (keys.fire && fireClock <= 0) {
+      bullets.push({ x: player.x + player.w / 2 - 2.5, y: player.y - 14, w: 5, h: 16 });
+      fireClock = 0.19;
+    }
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      bullets[i].y -= 470 * dt;
+      if (bullets[i].y + bullets[i].h < 0) bullets.splice(i, 1);
+    }
+
+    spawnClock += dt;
+    if (spawnClock >= 0.72) {
+      spawnClock -= 0.72;
+      enemies.push({ x: Math.random() * (canvas.width - 38), y: -42, w: 38, h: 38, speed: 125 + Math.random() * 105 });
+    }
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      const enemy = enemies[i];
+      enemy.y += enemy.speed * dt;
+      if (overlap(enemy, player)) { endGame(); return; }
+      if (enemy.y > canvas.height) { enemies.splice(i, 1); continue; }
+      for (let j = bullets.length - 1; j >= 0; j--) {
+        if (overlap(enemy, bullets[j])) {
+          enemies.splice(i, 1);
+          bullets.splice(j, 1);
+          score++;
+          scoreLabel.textContent = `分數 ${score}`;
+          break;
+        }
+      }
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#080d1b';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    for (let i = 0; i < 55; i++) {
+      const x = (i * 73 + 19) % canvas.width;
+      const y = (i * 127 + Math.floor(performance.now() / 45) * (i % 3 + 1)) % canvas.height;
+      ctx.fillStyle = i % 5 === 0 ? '#6fdcf8' : '#7184ae';
+      ctx.globalAlpha = i % 4 === 0 ? 0.8 : 0.35;
+      ctx.fillRect(x, y, i % 7 === 0 ? 2 : 1, i % 7 === 0 ? 2 : 1);
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#42edff';
+    ctx.shadowColor = '#42edff';
+    ctx.shadowBlur = 16;
+    ctx.beginPath();
+    ctx.moveTo(player.x + player.w / 2, player.y);
+    ctx.lineTo(player.x + player.w, player.y + player.h);
+    ctx.lineTo(player.x + player.w / 2, player.y + player.h - 8);
+    ctx.lineTo(player.x, player.y + player.h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff1a6';
+    for (const bullet of bullets) ctx.fillRect(bullet.x, bullet.y, bullet.w, bullet.h);
+    for (const enemy of enemies) {
+      ctx.fillStyle = '#ff536f';
+      ctx.shadowColor = '#ff355c';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.roundRect(enemy.x, enemy.y, enemy.w, enemy.h, 8);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ffd8df';
+      ctx.fillRect(enemy.x + 9, enemy.y + 12, 5, 5);
+      ctx.fillRect(enemy.x + 24, enemy.y + 12, 5, 5);
+    }
+  }
+
+  function loop(now) {
+    const dt = Math.min((now - previousTime) / 1000, 0.04);
+    previousTime = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (['ArrowLeft', 'ArrowRight', ' ', 'Spacebar'].includes(event.key) || event.code === 'Space') event.preventDefault();
+    if (event.key === 'ArrowLeft') keys.left = true;
+    if (event.key === 'ArrowRight') keys.right = true;
+    if (event.code === 'Space') keys.fire = true;
+    if (!running && (event.code === 'Space' || event.key === 'Enter')) reset();
+  });
+  document.addEventListener('keyup', (event) => {
+    if (event.key === 'ArrowLeft') keys.left = false;
+    if (event.key === 'ArrowRight') keys.right = false;
+    if (event.code === 'Space') keys.fire = false;
+  });
+  window.addEventListener('blur', () => { keys.left = keys.right = keys.fire = false; });
+  document.querySelectorAll('[data-control]').forEach((button) => {
+    const control = button.dataset.control;
+    button.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      keys[control] = true;
+      button.classList.add('pressed');
+    });
+    const release = () => { keys[control] = false; button.classList.remove('pressed'); };
+    button.addEventListener('pointerup', release);
+    button.addEventListener('pointercancel', release);
+    button.addEventListener('lostpointercapture', release);
+  });
+  startButton.addEventListener('click', reset);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
